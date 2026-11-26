@@ -116,18 +116,62 @@
   .dark-mode .union-line { stroke: var(--dark-border); }
   .dark-mode .context-menu { background: var(--dark-menu); border: 1px solid var(--dark-menu-border); }
   .dark-mode .context-menu button { color: #e0e0e0; }
+  #schema-title {
+	position: fixed;
+	top: 8px;
+	left: 10px;
+	z-index: 5000;
+	min-width: 120px;
+	max-width: 420px;
+	padding: 4px 6px;
+	font-family: inherit;
+	font-size: 14px;
+	font-weight: 600;
+	line-height: 1.25;
+	color: var(--fg);
+	background: transparent;
+	border: none;
+	border-radius: 6px;
+	outline: none;
+	cursor: text;
+	white-space: pre-wrap;
+	word-break: break-word;
+	user-select: text;
+  }
+  
+  #schema-title.dirty {
+	font-style: italic;
+  }
+
+  #schema-title.dirty::after {
+	content: "*";
+	font-style: normal;
+	margin-left: 2px;
+  }
+
+  #schema-title:empty::before {
+	content: attr(data-placeholder);
+	color: var(--placeholder);
+	font-style: italic;
+	font-weight: 400;
+  }
+
+  body.dark-mode #schema-title {
+	color: var(--dark-fg);
+  }
 </style>
 </head>
 <body>
+<div id="schema-title" contenteditable="true" role="textbox" aria-label="Título del esquema" data-placeholder="Añadir título"></div>
 <div id="board" role="application" aria-label="Tablero de notas" tabindex="0">
 	<svg id="unions-layer" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none;"></svg>
 </div>
 
 <div id="context-menu" class="context-menu" aria-label="Menú del tablero">
   <button id="new-note" type="button">🟨 Nueva nota</button>
-  <button id="load-schema" type="button">📂 Cargar esquema (Ctrl+O)</button>
-  <button id="save-schema" type="button">💾 Guardar esquema (Ctrl+S)</button>
-  <button id="save-image" type="button">🖼️ Guardar imagen (Ctrl+P)</button>
+  <button id="load-schema" type="button">📂 Cargar esquema</button>
+  <button id="save-schema" type="button">💾 Guardar esquema</button>
+  <button id="save-image" type="button">🖼️ Guardar imagen</button>
   <button id="toggle-dark-mode" type="button">🌙 Alternar Tema Oscuro</button>
 </div>
 
@@ -162,6 +206,41 @@ let history = [];
 let redoStack = [];
 const MAX_HISTORY = 200;
 let pendingUnionsRaf = null;
+const schemaTitleEl = document.getElementById("schema-title");
+let schemaTitle = "";
+let fileHandle = null;
+let savedSnapshot = null;
+
+function getCurrentSnapshot() {
+	return JSON.stringify({ title: schemaTitle, notes, unions });
+}
+
+function isDirty() {
+	if (savedSnapshot === null) {
+		return schemaTitle.trim() !== "" || notes.length > 0 || unions.length > 0;
+	}
+	return getCurrentSnapshot() !== savedSnapshot;
+}
+
+function getSafeFileName() {
+	const cleaned = (schemaTitle || "")
+		.trim()
+		.replace(/[\\/:*?"<>|]+/g, "")
+		.replace(/\s+/g, " ");
+	return `${cleaned || "esquema"}.json`;
+}
+
+function updateTitleUI() {
+	const dirty = isDirty();
+	if (schemaTitleEl) {
+		if (document.activeElement !== schemaTitleEl) {
+			schemaTitleEl.textContent = schemaTitle;
+		}
+		schemaTitleEl.classList.toggle("dirty", dirty);
+	}
+	const baseTitle = (schemaTitle || "").trim() || "Sin título";
+	document.title = `${dirty ? "*" : ""}${baseTitle} - ñotas`;
+}
 
 function getMaxZValue() {
 	const maxNoteZ = notes.length ? Math.max(...notes.map(n => Number(n.z) || 0)) : 0;
@@ -284,6 +363,7 @@ function executeCommand(cmd) {
 	redoStack = [];
 	cmd.execute();
 	render();
+	updateTitleUI();
 }
 
 function undo() {
@@ -293,6 +373,7 @@ function undo() {
 	redoStack.push(cmd);
 	selectedIds.clear();
 	render();
+	updateTitleUI();
 }
 
 function redo() {
@@ -302,6 +383,7 @@ function redo() {
 	history.push(cmd);
 	selectedIds.clear();
 	render();
+	updateTitleUI();
 }
 
 /* =====================================================================
@@ -450,6 +532,7 @@ function render() {
 		board.appendChild(el);
 	});
 	renderUnions();
+	updateTitleUI();
 }
 
 /* =====================================================================
@@ -525,13 +608,42 @@ document.getElementById("new-note").onclick = () => {
 	}, 50);
 };
 
-document.getElementById("save-schema").onclick = () => {
-	const blob = new Blob([JSON.stringify({ notes, unions }, null, 2)], { type: "application/json" });
-	const a = document.createElement("a");
-	a.href = URL.createObjectURL(blob);
-	a.download = "esquema.json";
-	a.click();
+document.getElementById("save-schema").onclick = async () => {
 	menuBg.style.display = "none";
+	const payload = JSON.stringify({ title: schemaTitle, notes, unions }, null, 2);
+	const fileName = getSafeFileName();
+
+	if ("showSaveFilePicker" in window) {
+		try {
+			if (!fileHandle || fileHandle.name !== fileName) {
+				fileHandle = await window.showSaveFilePicker({
+					suggestedName: fileName,
+					types: [{
+						description: "Esquema JSON",
+						accept: { "application/json": [".json"] }
+					}]
+				});
+			}
+			const writable = await fileHandle.createWritable();
+			await writable.write(payload);
+			await writable.close();
+			savedSnapshot = getCurrentSnapshot();
+			updateTitleUI();
+			return;
+		} catch (err) {
+			if (err && err.name === "AbortError") return;
+		}
+	}
+
+	const blob = new Blob([payload], { type: "application/json" });
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement("a");
+	a.href = url;
+	a.download = fileName;
+	a.click();
+	setTimeout(() => URL.revokeObjectURL(url), 1000);
+	savedSnapshot = getCurrentSnapshot();
+	updateTitleUI();
 };
 
 document.getElementById("load-schema").onclick = () => {
@@ -547,6 +659,14 @@ document.getElementById("load-schema").onclick = () => {
 				const data = JSON.parse(reader.result);
 				notes = Array.isArray(data) ? data : (Array.isArray(data.notes) ? data.notes : []);
 				unions = Array.isArray(data.unions) ? data.unions : [];
+				if (!Array.isArray(data) && typeof data.title === "string") {
+					schemaTitle = data.title;
+				} else {
+					schemaTitle = file.name.replace(/\.json$/i, "") === "esquema" ? "" : file.name.replace(/\.json$/i, "");
+				}
+				fileHandle = null;
+				savedSnapshot = JSON.stringify({ title: schemaTitle, notes, unions });
+				updateTitleUI();
 				zCounter = Math.max(getMaxZValue(), 0) + 1;
 				history = [];
 				redoStack = [];
@@ -564,12 +684,53 @@ document.getElementById("load-schema").onclick = () => {
 
 document.getElementById("save-image").onclick = async () => {
 	menuBg.style.display = "none";
-	const bg = confirm("¿Fondo transparente?") ? null : (document.body.classList.contains('dark-mode') ? "#000000" : "#f0f0f0");
-	const canvas = await html2canvas(board, { backgroundColor: bg, useCORS: true });
-	const a = document.createElement("a");
-	a.download = "esquema.png";
-	a.href = canvas.toDataURL();
-	a.click();
+	const isDark = document.body.classList.contains("dark-mode");
+	const bg = confirm("¿Fondo transparente?") ? null : (isDark ? "#000000" : "#f0f0f0");
+	const titleText = (schemaTitle || "").trim();
+
+	let tempTitleEl = null;
+	if (titleText) {
+		tempTitleEl = document.createElement("div");
+		tempTitleEl.textContent = titleText;
+		Object.assign(tempTitleEl.style, {
+			position: "fixed",
+			top: "8px",
+			left: "10px",
+			zIndex: "9999",
+			padding: "4px 6px",
+			fontFamily: "sans-serif",
+			fontSize: "14px",
+			fontWeight: "600",
+			lineHeight: "1.25",
+			color: isDark ? "#f0f0f0" : "#111111",
+			background: "transparent",
+			pointerEvents: "none"
+		});
+		document.body.appendChild(tempTitleEl);
+	}
+
+	try {
+		const canvas = await html2canvas(board, { backgroundColor: bg, useCORS: true });
+		if (tempTitleEl) {
+			const ctx = canvas.getContext("2d");
+			const br = board.getBoundingClientRect();
+			const tr = tempTitleEl.getBoundingClientRect();
+			const scaleX = canvas.width / br.width;
+			const scaleY = canvas.height / br.height;
+			ctx.save();
+			ctx.font = `600 ${14 * scaleY}px sans-serif`;
+			ctx.fillStyle = isDark ? "#f0f0f0" : "#111111";
+			ctx.textBaseline = "top";
+			ctx.fillText(titleText, (tr.left - br.left + 6 * scaleX) * scaleX / scaleX, (tr.top - br.top + 4 * scaleY) * scaleY / scaleY);
+			ctx.restore();
+		}
+		const a = document.createElement("a");
+		a.download = `${titleText || "esquema"}.png`;
+		a.href = canvas.toDataURL();
+		a.click();
+	} finally {
+		if (tempTitleEl) tempTitleEl.remove();
+	}
 };
 
 document.getElementById("toggle-dark-mode").onclick = () => {
@@ -780,11 +941,42 @@ board.addEventListener("click", e => {
 	wasSelecting = false;
 });
 
+schemaTitleEl.addEventListener("mousedown", e => {
+	e.stopPropagation();
+});
+
+schemaTitleEl.addEventListener("dblclick", e => {
+	e.stopPropagation();
+});
+
+schemaTitleEl.addEventListener("input", () => {
+	schemaTitle = schemaTitleEl.textContent.replace(/\r?\n/g, " ");
+	updateTitleUI();
+});
+
+schemaTitleEl.addEventListener("keydown", e => {
+	e.stopPropagation();
+	if (e.key === "Enter") {
+		e.preventDefault();
+		schemaTitle = schemaTitleEl.textContent.trim();
+		schemaTitleEl.textContent = schemaTitle;
+		schemaTitleEl.blur();
+		updateTitleUI();
+	}
+});
+
+schemaTitleEl.addEventListener("blur", () => {
+	schemaTitle = schemaTitleEl.textContent.trim();
+	schemaTitleEl.textContent = schemaTitle;
+	updateTitleUI();
+});
+
 (function init() {
 	if (localStorage.getItem('darkMode') === 'enabled') {
 		document.body.classList.add('dark-mode');
 		document.getElementById("toggle-dark-mode").textContent = '☀️ Alternar Tema Claro';
 	}
+	updateTitleUI();
 	render();
 })();
 </script>
